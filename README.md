@@ -1,2 +1,3 @@
 # public-build-Telegram
-telegram bot template with options
+
+A Telegram bot template with optional commands.
