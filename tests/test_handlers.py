@@ -10,26 +10,29 @@ import pytest
 
 from bot.handlers import (
     COMMANDS,
+    TELEGRAM_MESSAGE_LIMIT,
     about,
     echo,
     help_command,
     set_option,
     settings,
     start,
+    utf16_len,
 )
 from bot.main import build_application
 
 
 class _Message:
-    def __init__(self) -> None:
+    def __init__(self, text: str | None = None) -> None:
+        self.text = text
         self.replies: list[str] = []
 
     async def reply_text(self, text: str, **kwargs: object) -> None:
         self.replies.append(text)
 
 
-def _update(message: _Message | None = None) -> SimpleNamespace:
-    message = _Message() if message is None else message
+def _update(text: str | None = None) -> SimpleNamespace:
+    message = _Message(text)
     return SimpleNamespace(message=message, effective_message=message)
 
 
@@ -76,22 +79,58 @@ def test_start_help_and_about() -> None:
 
 
 def test_echo_usage_and_text() -> None:
-    update = _update()
-    _run(echo(update, _context(args=[])))
+    update = _update("/echo")
+    _run(echo(update, _context()))
     assert update.effective_message.replies == ["Usage: /echo <text>"]
 
-    update = _update()
-    _run(echo(update, _context(args=["hello", "there"])))
+    update = _update("/echo hello there")
+    _run(echo(update, _context()))
     assert update.effective_message.replies == ["hello there"]
+
+
+def test_echo_preserves_internal_whitespace() -> None:
+    spaced = _update("/echo first  second")
+    _run(echo(spaced, _context()))
+    assert spaced.effective_message.replies == ["first  second"]
+
+    multiline = _update("/echo first\nsecond")
+    _run(echo(multiline, _context()))
+    assert multiline.effective_message.replies == ["first\nsecond"]
+
+    mentioned = _update("/echo@SampleBot  keep")
+    _run(echo(mentioned, _context()))
+    assert mentioned.effective_message.replies == [" keep"]
 
 
 def test_echo_uppercase_and_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     frozen = datetime(2026, 12, 15, 21, 30, 0, tzinfo=timezone.utc)
     monkeypatch.setattr("bot.handlers.utc_now", lambda: frozen)
     chat_data = {"options": {"uppercase": True, "timestamps": True}}
-    update = _update()
-    _run(echo(update, _context(args=["Hello"], chat_data=chat_data)))
+    update = _update("/echo Hello")
+    _run(echo(update, _context(chat_data=chat_data)))
     assert update.effective_message.replies == ["2026-12-15 21:30:00 UTC HELLO"]
+
+
+def test_echo_splits_when_transform_exceeds_telegram_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frozen = datetime(2026, 12, 15, 21, 30, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("bot.handlers.utc_now", lambda: frozen)
+    payload = "a" * 4090
+    chat_data = {"options": {"timestamps": True}}
+    update = _update("/echo " + payload)
+    _run(echo(update, _context(chat_data=chat_data)))
+    replies = update.effective_message.replies
+    assert len(replies) == 2
+    assert "".join(replies) == f"2026-12-15 21:30:00 UTC {payload}"
+    assert all(utf16_len(part) <= TELEGRAM_MESSAGE_LIMIT for part in replies)
+
+    expanded = _update("/echo " + ("ß" * 3000))
+    _run(echo(expanded, _context(chat_data={"options": {"uppercase": True}})))
+    parts = expanded.effective_message.replies
+    assert "".join(parts) == "SS" * 3000
+    assert len(parts) > 1
+    assert all(utf16_len(part) <= TELEGRAM_MESSAGE_LIMIT for part in parts)
 
 
 def test_settings_and_set_round_trip() -> None:
@@ -108,8 +147,8 @@ def test_settings_and_set_round_trip() -> None:
     assert toggled.effective_message.replies == ["uppercase is on."]
     assert chat_data["options"]["uppercase"] is True
 
-    echoed = _update()
-    _run(echo(echoed, _context(args=["hi"], chat_data=chat_data)))
+    echoed = _update("/echo hi")
+    _run(echo(echoed, _context(chat_data=chat_data)))
     assert echoed.effective_message.replies == ["HI"]
 
 
@@ -117,7 +156,18 @@ def test_set_rejects_bad_input() -> None:
     chat_data: dict = {}
     unknown = _update()
     _run(set_option(unknown, _context(args=["volume", "on"], chat_data=chat_data)))
-    assert "Unknown option" in unknown.effective_message.replies[0]
+    assert unknown.effective_message.replies == [
+        "Unknown option 'volume'. Known options: timestamps, uppercase."
+    ]
+
+    huge = "n" * 4088
+    long_name = _update()
+    _run(set_option(long_name, _context(args=[huge, "on"], chat_data=chat_data)))
+    error = long_name.effective_message.replies[0]
+    assert huge not in error
+    assert error.startswith("Unknown option 'nnn")
+    assert "…" in error
+    assert utf16_len(error) <= TELEGRAM_MESSAGE_LIMIT
 
     bad_value = _update()
     _run(set_option(bad_value, _context(args=["uppercase", "maybe"], chat_data=chat_data)))

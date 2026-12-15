@@ -9,7 +9,7 @@ A small Python Telegram bot with a few commands and per-chat options.
 | `/start` | Welcome message |
 | `/help` | List commands and options |
 | `/about` | Short description of this template |
-| `/echo <text>` | Send the same text back |
+| `/echo <text>` | Send that text back, including line breaks and repeated spaces |
 | `/settings` | Show this chat's options |
 | `/set <option> <on\|off>` | Turn an option on or off |
 
@@ -30,6 +30,8 @@ Example:
 ```
 
 The bot replies `HELLO`.
+
+A reply longer than Telegram's 4096-character limit is sent as consecutive messages. `/set` shortens an unrecognized option name in its error so that reply stays within the same limit.
 
 ## Setup
 

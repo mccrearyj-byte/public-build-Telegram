@@ -5,6 +5,7 @@ Per-chat options are stored on ``context.chat_data`` and default to off.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 from telegram import Message, Update
@@ -31,6 +32,11 @@ COMMANDS: tuple[tuple[str, str], ...] = (
 
 _TRUE = {"on", "true", "yes", "1"}
 _FALSE = {"off", "false", "no", "0"}
+
+# Telegram counts sendMessage text in UTF-16 code units.
+TELEGRAM_MESSAGE_LIMIT = 4096
+_OPTION_NAME_LIMIT = 64
+_COMMAND_RE = re.compile(r"^/(?P<name>[^\s@]+)(?:@[^\s]+)?(?P<rest>[\s\S]*)$")
 
 
 def utc_now() -> datetime:
@@ -69,13 +75,77 @@ def _args(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
     return list(context.args or [])
 
 
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def split_for_telegram(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
+    """Split text into pieces Telegram will accept."""
+    if utf16_len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    buf: list[str] = []
+    size = 0
+    for char in text:
+        char_size = utf16_len(char)
+        if buf and size + char_size > limit:
+            chunks.append("".join(buf))
+            buf = [char]
+            size = char_size
+        else:
+            buf.append(char)
+            size += char_size
+    if buf:
+        chunks.append("".join(buf))
+    return chunks
+
+
+def command_payload(text: str | None, command: str) -> str:
+    """Return the text after a command, keeping its internal whitespace.
+
+    Only the single whitespace character that separates the command token
+    from the payload is removed. ``/echo@BotName`` is recognized too.
+    """
+    if not text:
+        return ""
+    match = _COMMAND_RE.match(text)
+    if match is None or match.group("name").lower() != command.lower():
+        return ""
+    rest = match.group("rest")
+    if rest[:1].isspace():
+        return rest[1:]
+    return rest
+
+
+def _preview(text: str, limit: int = _OPTION_NAME_LIMIT) -> str:
+    if utf16_len(text) <= limit:
+        return text
+    ellipsis = "…"
+    budget = limit - utf16_len(ellipsis)
+    kept: list[str] = []
+    size = 0
+    for char in text:
+        char_size = utf16_len(char)
+        if size + char_size > budget:
+            break
+        kept.append(char)
+        size += char_size
+    return "".join(kept) + ellipsis
+
+
+async def _reply(message: Message, text: str) -> None:
+    for chunk in split_for_telegram(text):
+        await message.reply_text(chunk)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = _message(update)
     if message is None:
         return
-    await message.reply_text(
+    await _reply(
+        message,
         "Hello. This is a small Telegram bot template.\n"
-        "Use /help to see commands and /settings to see this chat's options."
+        "Use /help to see commands and /settings to see this chat's options.",
     )
 
 
@@ -83,17 +153,18 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     message = _message(update)
     if message is None:
         return
-    await message.reply_text(help_text())
+    await _reply(message, help_text())
 
 
 async def about(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = _message(update)
     if message is None:
         return
-    await message.reply_text(
+    await _reply(
+        message,
         "Telegram bot template with optional per-chat settings.\n"
         "Command handlers live in bot/handlers.py.\n"
-        "Set TELEGRAM_BOT_TOKEN, then run: python -m bot.main"
+        "Set TELEGRAM_BOT_TOKEN, then run: python -m bot.main",
     )
 
 
@@ -101,18 +172,17 @@ async def echo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = _message(update)
     if message is None:
         return
-    args = _args(context)
-    if not args:
-        await message.reply_text("Usage: /echo <text>")
+    text = command_payload(message.text, "echo")
+    if not text:
+        await _reply(message, "Usage: /echo <text>")
         return
-    text = " ".join(args)
     options = ensure_options(context) or dict(DEFAULT_OPTIONS)
     if options.get("uppercase"):
         text = text.upper()
     if options.get("timestamps"):
         stamp = utc_now().strftime("%Y-%m-%d %H:%M:%S UTC")
         text = f"{stamp} {text}"
-    await message.reply_text(text)
+    await _reply(message, text)
 
 
 async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -121,13 +191,13 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     options = ensure_options(context)
     if options is None:
-        await message.reply_text("Settings are unavailable in this chat.")
+        await _reply(message, "Settings are unavailable in this chat.")
         return
     lines = ["Options for this chat:"]
     for name in sorted(DEFAULT_OPTIONS):
         state = "on" if options[name] else "off"
         lines.append(f"- {name}: {state} — {OPTION_HELP[name]}")
-    await message.reply_text("\n".join(lines))
+    await _reply(message, "\n".join(lines))
 
 
 async def set_option(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -136,16 +206,17 @@ async def set_option(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     options = ensure_options(context)
     if options is None:
-        await message.reply_text("Settings are unavailable in this chat.")
+        await _reply(message, "Settings are unavailable in this chat.")
         return
     args = _args(context)
     if len(args) != 2:
-        await message.reply_text("Usage: /set <option> <on|off>")
+        await _reply(message, "Usage: /set <option> <on|off>")
         return
     key = args[0].lower()
     if key not in DEFAULT_OPTIONS:
         known = ", ".join(sorted(DEFAULT_OPTIONS))
-        await message.reply_text(f"Unknown option '{args[0]}'. Known options: {known}.")
+        shown = _preview(args[0])
+        await _reply(message, f"Unknown option '{shown}'. Known options: {known}.")
         return
     raw_value = args[1].lower()
     if raw_value in _TRUE:
@@ -153,8 +224,8 @@ async def set_option(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     elif raw_value in _FALSE:
         value = False
     else:
-        await message.reply_text("Usage: /set <option> <on|off>")
+        await _reply(message, "Usage: /set <option> <on|off>")
         return
     options[key] = value
     state = "on" if value else "off"
-    await message.reply_text(f"{key} is {state}.")
+    await _reply(message, f"{key} is {state}.")
