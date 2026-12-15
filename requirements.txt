@@ -1,0 +1,8 @@
+# Floors: python-dotenv>=1.2.2 and httpx>=0.23.0.
+# python-telegram-bot 22.x requires httpx>=0.27,<0.29, which is inside that floor.
+python-telegram-bot>=22.8
+python-dotenv>=1.2.2
+httpx>=0.27,<0.29
+
+# Tests do not need a bot token or a network connection.
+pytest>=8.0
