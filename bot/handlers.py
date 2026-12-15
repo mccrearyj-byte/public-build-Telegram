@@ -79,24 +79,52 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def _prefix_end(text: str, limit: int) -> int:
+    """Return how many code points fit in ``limit`` UTF-16 code units."""
+    size = 0
+    end = 0
+    for char in text:
+        char_size = utf16_len(char)
+        if size + char_size > limit:
+            break
+        size += char_size
+        end += 1
+    return end
+
+
+def _whitespace_safe_cut(text: str, end: int) -> int:
+    """Largest cut in ``1..end`` that does not land on a whitespace boundary.
+
+    Telegram drops whitespace at either edge of a plain-text message. A cut
+    is safe when the character before it and the character after it are both
+    non-whitespace, so those spaces stay in the middle of a chunk.
+    """
+    for cut in range(end, 0, -1):
+        if text[cut - 1].isspace():
+            continue
+        if cut < len(text) and text[cut].isspace():
+            continue
+        return cut
+    return 0
+
+
 def split_for_telegram(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
-    """Split text into pieces Telegram will accept."""
+    """Split text into pieces Telegram will accept without trimming spaces."""
     if utf16_len(text) <= limit:
         return [text]
     chunks: list[str] = []
-    buf: list[str] = []
-    size = 0
-    for char in text:
-        char_size = utf16_len(char)
-        if buf and size + char_size > limit:
-            chunks.append("".join(buf))
-            buf = [char]
-            size = char_size
-        else:
-            buf.append(char)
-            size += char_size
-    if buf:
-        chunks.append("".join(buf))
+    start = 0
+    while start < len(text):
+        rest = text[start:]
+        if utf16_len(rest) <= limit:
+            chunks.append(rest)
+            break
+        end = _prefix_end(rest, limit)
+        cut = _whitespace_safe_cut(rest, end)
+        if cut <= 0:
+            cut = max(end, 1)
+        chunks.append(rest[:cut])
+        start += cut
     return chunks
 
 

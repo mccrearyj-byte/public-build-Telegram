@@ -16,6 +16,7 @@ from bot.handlers import (
     help_command,
     set_option,
     settings,
+    split_for_telegram,
     start,
     utf16_len,
 )
@@ -131,6 +132,24 @@ def test_echo_splits_when_transform_exceeds_telegram_limit(
     assert "".join(parts) == "SS" * 3000
     assert len(parts) > 1
     assert all(utf16_len(part) <= TELEGRAM_MESSAGE_LIMIT for part in parts)
+
+
+def test_echo_split_does_not_land_on_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    frozen = datetime(2026, 12, 15, 21, 30, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr("bot.handlers.utc_now", lambda: frozen)
+    payload = ("a" * 4071) + "  " + "b"
+    update = _update("/echo " + payload)
+    _run(echo(update, _context(chat_data={"options": {"timestamps": True}})))
+    replies = update.effective_message.replies
+    assert len(replies) >= 2
+    assert "".join(replies) == f"2026-12-15 21:30:00 UTC {payload}"
+    assert all(utf16_len(part) <= TELEGRAM_MESSAGE_LIMIT for part in replies)
+    assert all(part and not part[0].isspace() and not part[-1].isspace() for part in replies)
+
+    pieces = split_for_telegram(("a" * 10) + "  " + "b", limit=11)
+    assert "".join(pieces) == ("a" * 10) + "  " + "b"
+    assert all(utf16_len(part) <= 11 for part in pieces)
+    assert all(part and not part[0].isspace() and not part[-1].isspace() for part in pieces)
 
 
 def test_settings_and_set_round_trip() -> None:
